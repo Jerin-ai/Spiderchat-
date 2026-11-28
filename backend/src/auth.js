@@ -59,6 +59,34 @@ async function ensureTables() {
       )
     `);
 
+    // The first-admin endpoint immediately builds a complete session after it
+    // inserts the user. Keep that endpoint resilient when an older deployment
+    // has the base users table but its user-management migration was not yet
+    // applied (for example after restoring a partial database backup).
+    // These statements are idempotent; the normal migration runner remains the
+    // source of truth for the complete schema.
+    await client.query(`
+      ALTER TABLE coexistence.forgecrm_users
+        ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT NULL,
+        ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS tour_completed BOOLEAN NOT NULL DEFAULT FALSE
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS coexistence.user_wa_assignments (
+        id BIGSERIAL PRIMARY KEY,
+        user_id BIGINT NOT NULL REFERENCES coexistence.forgecrm_users(id) ON DELETE CASCADE,
+        wa_number TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        created_by BIGINT REFERENCES coexistence.forgecrm_users(id) ON DELETE SET NULL,
+        UNIQUE (user_id, wa_number)
+      )
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_user_wa_assignments_wa
+        ON coexistence.user_wa_assignments(wa_number)
+    `);
+
     // First admin: when the users table is empty, only seed non-interactively if
     // ADMIN_PASSWORD is provided (headless/CI installs). Otherwise leave the
     // table empty so the first-run UI setup wizard (GET /auth/status ->
